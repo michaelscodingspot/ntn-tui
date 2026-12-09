@@ -288,3 +288,13 @@ def test_search_finds_a_database_row_by_a_field_though_empty_rows_are_hidden(tmp
             assert text[start:end] == "Ergonomics"
 
     asyncio.run(run())
+
+
+def test_best_matches_lists_each_page_once_titles_first_and_caps_the_list():
+    from notion_tui.search import best_matches
+
+    a, b, c = (Page(i, i.upper(), "", "", "workspace", "") for i in "abc")
+    snip = ("text", 0, 4)
+    found = best_matches([a, b, a], [(b, snip), (c, snip)])
+    assert found == [(a, None), (b, None), (c, snip)]
+    assert best_matches([a, b, c], limit=2) == [(a, None), (b, None)]

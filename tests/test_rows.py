@@ -247,3 +247,19 @@ def test_new_row_state():
     assert rows.new_row_state([{"name": "_state", "type": "select", "options": ["done"]}]) == {}
     assert rows.new_row_state([{"name": "_state", "type": "rich_text"}]) == {}
     assert rows.new_row_state([]) == {}
+
+
+def _ord_rows(values):
+    return [{"id": f"r{i}", "properties": {"_ord": {"type": "number", "number": v}}} for i, v in enumerate(values)]
+
+
+def test_renumber_gives_8_16_24_in_the_order_shown():
+    assert rows.renumber(_ord_rows([1, 2.5, None]), "_ord", False) == [("r0", 8), ("r1", 16), ("r2", 24)]
+
+
+def test_renumber_skips_rows_already_right():
+    assert rows.renumber(_ord_rows([8, 9, 24]), "_ord", False) == [("r1", 16)]
+
+
+def test_renumber_descending_counts_from_the_bottom_row():
+    assert rows.renumber(_ord_rows([30, 20, 10]), "_ord", True) == [("r2", 8), ("r1", 16), ("r0", 24)]

@@ -11,16 +11,16 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from rich.text import Text
-from textual import work
+from textual import events, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.reactive import reactive
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import Footer, Input, Label, ListItem, ListView, Markdown, Static
+from textual.widgets import Footer, Input, Label, ListItem, ListView, Markdown, Static, TextArea
 
-from . import claude, desktop, editor, narrow, ntn, query, rows as row_edit
+from . import claude, desktop, editor, hebrew, narrow, ntn, query, rows as row_edit
 from . import search as page_search
 from .search import Snippet
 from .bidi import BidiMarkdown, BidiMixin
@@ -54,8 +54,10 @@ from .modals import (
     LinkPickScreen,
     NewPageScreen,
     OptionsScreen,
+    PageSearchScreen,
     PromptEditScreen,
     RepoPickScreen,
+    OrderScreen,
     SortScreen,
 )
 from .new_page import Location, NewPage, nearby_locations, page_path, with_unindexed
@@ -72,6 +74,8 @@ INDEX_SECONDS = 600  # how often pages edited since are cached again for content
 NO_DETAILS = "_No details yet. Press alt+e to write some._"  # the details pane on a row whose page is empty
 DETAILS_DEBOUNCE = 0.2  # seconds to wait after the grid's cursor stops before showing its row's page in the details pane
 VIEW_FETCHES = 2  # parallel ntn calls when fetching a database's views
+RENUMBER_WRITES = 3  # parallel ntn calls when renumbering `_ord` (N in Edit mode)
+ORDER_STEPS = "8, 16, 24, …"  # the `_ord` values renumbering (`,` then `n`) gives the rows
 WATCH_SECONDS = 60  # how often the focused page is checked for changes made elsewhere
 RECENT_EDIT = timedelta(minutes=2)  # Notion's edit time has minute steps: content edited this recently is compared too
 # Work that changes the focused page here, or a fetch of it already on its way: the check waits for the next minute.
@@ -182,6 +186,8 @@ class PageList(ListView):
         Binding("k", "cursor_up", "up", show=False),
         Binding("g", "first", "top", show=False),
         Binding("G", "last", "bottom", show=False),
+        Binding("alt+j", "half_page(1)", "half page down", show=False),
+        Binding("alt+k", "half_page(-1)", "half page up", show=False),
         Binding("enter", "app.browser", "open in Notion"),
         Binding("right", "app.open_preview", "open", key_display="→"),
         # Only while a grid is showing; otherwise `l` falls through to the app's links key.
@@ -196,16 +202,27 @@ class PageList(ListView):
         if self.children:
             self.index = len(self.children) - 1
 
+    def action_half_page(self, step: int) -> None:
+        """Half a screen of pages down (1) or up (-1), as alt+j/k do in nvim and aerc."""
+        if self.children:
+            rows = max(1, self.scrollable_content_region.height // 2)
+            self.index = max(0, min(len(self.children) - 1, (self.index or 0) + step * rows))
+
 
 class PreviewScroll(VerticalScroll, can_focus=True):
     BINDINGS = [
         Binding("j", "scroll_down", "down", show=False),
         Binding("k", "scroll_up", "up", show=False),
         Binding("space", "page_down", "page down", show=False),
+        Binding("alt+j", "half_page(1)", "half page down", show=False),
+        Binding("alt+k", "half_page(-1)", "half page up", show=False),
         Binding("g", "scroll_home", "top", show=False),
         Binding("G", "scroll_end", "bottom", show=False),
     ]
 
+    def action_half_page(self, step: int) -> None:
+        """Scroll half a screen down (1) or up (-1), as alt+j/k do in nvim and aerc."""
+        self.scroll_relative(y=step * max(1, self.scrollable_content_region.height // 2), animate=False)
 
 
 
@@ -309,6 +326,9 @@ class NotionTUI(App):
 
     BINDINGS = [
         Binding("slash", "focus_search", "search"),
+        # ctrl+/ in kitty; ctrl+_ in terminals that send it as such; ctrl+. on the Hebrew layout
+        # (its `.` is on the `/` key) while a text box is focused, where hebrew.py does not translate.
+        Binding("ctrl+slash,ctrl+underscore,ctrl+full_stop", "page_popup", "go to page", key_display="ctrl+/"),
         Binding("w", "switch_pane", "switch pane"),
         Binding("v", "db_edit_mode", "view/edit rows"),
         Binding("t", "db_layout", "list/table"),
@@ -316,11 +336,14 @@ class NotionTUI(App):
         Binding("n", "new", "new"),
         Binding("x", "trash", "delete"),
         Binding("p", "pin", "pin/unpin"),
-        Binding("o", "browser", "open in Notion"),
+        Binding("O", "browser", "open in Notion"),  # O, as in aerc (open in Gmail)
         Binding("l", "links", "links"),
         Binding("backspace", "link_back", "back to linking page"),
-        Binding("r", "refresh", "refresh"),
+        Binding("r,ctrl+r", "refresh", "refresh"),  # ctrl+r too, as in aerc, jira-board and yazi
         Binding("comma", "options", "options"),
+        # Next / previous page in the list from any pane; the focus stays where it is.
+        Binding("ctrl+pagedown", "step_page(1)", "next page", show=False, key_display="ctrl+pgdn"),
+        Binding("ctrl+pageup", "step_page(-1)", "previous page", show=False, key_display="ctrl+pgup"),
         # kitty takes this key in the `nui` window; listed here so `?` shows it. See narrow.py.
         Binding("ctrl+alt+w", "narrow", "narrow width (70%)", show=False, key_display="ctrl+alt+w"),
         Binding("left_square_bracket", "db_view(-1)", "prev view"),
@@ -333,6 +356,17 @@ class NotionTUI(App):
         Binding("question_mark", "help", "help"),
         Binding("q", "quit", "quit"),
     ]
+
+    async def on_event(self, event: events.Event) -> None:
+        # Hebrew layout: a key typed outside a text box acts as the English key on the same spot
+        # (ח = j, ע = g, …), so the shortcuts work without switching layouts. See hebrew.py.
+        if isinstance(event, events.Key) and not event.is_forwarded and not isinstance(self.focused, (Input, TextArea)):
+            key = hebrew.latin_key(event.key)
+            # A widget naming its `hebrew_keys` takes other Hebrew letters as typed (the search popup's list).
+            only = getattr(self.focused, "hebrew_keys", None)
+            if key is not None and (only is None or key in only):
+                event = events.Key(key, hebrew.latin_character(key))
+        await super().on_event(event)
 
     def __init__(self, cache: Cache | None = None, options: Options | None = None) -> None:
         super().__init__()
@@ -366,6 +400,7 @@ class NotionTUI(App):
         self._trashed: dict[str, list[tuple[dict, int]]] = {}  # data source → rows deleted here and where they were
         self._query_from_grid = False  # the filter line was opened from the grid: go back there
         self._layouts: dict[str, str] = {}  # view → layout picked with `t`; not saved, gone at quit
+        self._temporary_sorts: dict[str, list] = {}  # database → sort picked with `,`; not saved, gone at quit
         self._meta_fresh: set[str] = set()  # data sources whose views and schema were fetched this session
         self.links: list[Link] = []  # links in the page shown in the preview
         self._link_history: list[Page] = []  # pages left by following a link, newest last
@@ -825,6 +860,8 @@ class NotionTUI(App):
             except query.QueryError as err:
                 req.error = f"query not applied: {err}"
         req.sorts = sorts_override if sorts_override is not None else (view.sorts if view else None)
+        if (temporary := self._temporary_sorts.get(data_source_id)) is not None:
+            req.temporary_sorts = req.sorts = temporary
         req.columns = view_columns(view, schema)
         if can_switch_layout(view):
             req.layout = self._layouts.get(view.id, view.type)
@@ -847,6 +884,8 @@ class NotionTUI(App):
     def _save_db_state(self, data_source_id: str, **changes) -> None:
         view_id, query_text, sorts = self.cache.db_state(data_source_id)
         state = {"view_id": view_id, "query_text": query_text, "sorts": sorts} | changes
+        if "sorts" in changes or "view_id" in changes:
+            self._temporary_sorts.pop(data_source_id, None)  # a saved sort or another view replaces it
         self.cache.put_db_state(data_source_id, state["view_id"], state["query_text"], state["sorts"])
 
     async def _fetch_meta(self, data_source_id: str) -> bool:
@@ -1032,7 +1071,9 @@ class NotionTUI(App):
         if req.view and req.view.filter:
             parts.append("view filter")
         parts.append(f"filter: {req.query_text}" if req.query_text else "no filter")
-        if req.sorts_override is not None:
+        if req.temporary_sorts is not None:
+            parts.append(f"sort: {sort_label(req.sorts, req.schema)} (for now)")
+        elif req.sorts_override is not None:
             parts.append(f"sort: {sort_label(req.sorts, req.schema) or 'none'} (custom)")
         else:
             parts.append(f"sort: {sort_label(req.sorts, req.schema)}" if req.sorts else "unsorted")
@@ -1448,6 +1489,73 @@ class NotionTUI(App):
         self._write_order(self.current, name, changes, self._moves)
         await self._store_rows(self.current, rows)
 
+    def action_row_order(self) -> None:
+        """`,`: the order popup: renumber `_ord`, or sort the rows for now by one property (not saved)."""
+        page = self.current
+        if not self._is_db():
+            return
+        req = self._db_request(page.id)
+        if req.schema is None:
+            self.notify("The database's properties aren't loaded yet.", severity="warning")
+            return
+
+        def chosen(choice: str | list | None) -> None:
+            if choice is None or not self.current or self.current.id != page.id:
+                return
+            if choice == "renumber":
+                self.action_row_renumber()
+                return
+            if choice == "reset":
+                self._temporary_sorts.pop(page.id, None)
+            else:
+                self._temporary_sorts[page.id] = choice
+            self._reload_db()
+
+        self.push_screen(OrderScreen(req.schema, req.sorts, self._order_column(), req.temporary_sorts is not None), chosen)
+
+    def action_row_renumber(self) -> None:
+        """`n` in the order popup: give every row of the database new `_ord` values 8, 16, 24, … in the order shown."""
+        name, rows, grid = self._order_column(), self._current_rows(), self.query_one(RowGrid)
+        if name is None or rows is None or rows.reloading:
+            return
+        if grid.has_row(NEW_ROW):
+            self.notify("Still adding the last row.", severity="warning")
+            return
+        descending = row_edit.order_descending(self.cache.schema(self.current.id) or [], name, rows.sorts)
+        if descending is None:
+            self.notify(f"Renumbering works when the rows are sorted by {row_edit.ORDER_NAME} first.", severity="warning")
+            return
+        self._renumber_rows(self.current, name, rows.sorts, descending)
+
+    @work(group="row-write")
+    async def _renumber_rows(self, page: Page, name: str, sorts: list | None, descending: bool) -> None:
+        """Read every row (no filter, every batch) in the shown sort, then save the new `_ord` values."""
+        try:
+            async with self._row_writes:
+                with self._busy():
+                    every, cursor = await ntn.query_rows(page.id, None, sorts)
+                    while cursor:
+                        more, cursor = await ntn.query_rows(page.id, None, sorts, start_cursor=cursor)
+                        every += more
+                    changes = row_edit.renumber(every, name, descending)
+                    limit = asyncio.Semaphore(RENUMBER_WRITES)
+
+                    async def save(row_id: str, value: int) -> None:
+                        async with limit:
+                            await ntn.update_row(row_id, {name: {"number": value}})
+
+                    await asyncio.gather(*(save(row_id, value) for row_id, value in changes))
+        except NtnError as err:
+            self.notify(str(err), title=f"Could not renumber {row_edit.ORDER_NAME}", severity="error")
+            changes = None
+        else:
+            self.notify(f"Renumbered {len(changes)} of {len(every)} rows." if changes else f"{row_edit.ORDER_NAME} is already {ORDER_STEPS}")
+        if self.current and self.current.id == page.id:
+            if changes != []:  # nothing changed: no reload; after a failure some rows may have changed
+                self._reload_db()
+        else:
+            self.cache.invalidate(page.id)
+
     @work(group="row-write")
     async def _write_order(self, page: Page, name: str, changes: list[tuple[str, int | float]], move: int) -> None:
         """Save a move's new `_ord` values. The rows keep the values set at the press, not Notion's
@@ -1823,6 +1931,12 @@ class NotionTUI(App):
         else:
             self._focus_list()
 
+    def action_step_page(self, step: int) -> None:
+        """The next (1) or previous (-1) page of the list, without moving the focus out of the preview."""
+        pages = self.query_one(PageList)
+        if pages.children:
+            pages.index = max(0, min(len(pages.children) - 1, (pages.index or 0) + step))
+
     def action_back(self) -> None:
         if self.query_one("#dbquery", Input).has_focus:
             self._close_db_query()  # cancel: the query line keeps its applied value
@@ -2178,6 +2292,37 @@ class NotionTUI(App):
             list_view.index = None  # the cursor may already be on this row: make the move below register
         list_view.index = ids.index(page.id)
         self.refresh_bindings()
+
+    # ---------- search popup ----------
+
+    def action_page_popup(self) -> None:
+        """ctrl+/: a popup to find a page; the chosen one is shown, the focus on the preview."""
+        if self.screen is not self.screen_stack[0]:
+            return  # a popup is open already
+
+        def chosen(page: Page | None) -> None:
+            if page:
+                self.call_later(self._open_found, page)
+
+        self.push_screen(PageSearchScreen(self._popup_local, self._popup_find), chosen)
+
+    def _popup_local(self, query: str) -> list[tuple[Page, Snippet | None]]:
+        """The popup's instant matches: recent pages for no text, else cached pages whose title matches."""
+        if not query:
+            return page_search.best_matches(self.cache.recent_pages(limit=page_search.POPUP_LIMIT))
+        return page_search.best_matches(page_search.title_matches(self.cache.recent_pages(limit=2000), query))
+
+    async def _popup_find(self, query: str) -> list[tuple[Page, Snippet | None]]:
+        """The popup's matches once typing pauses: cached and Notion title matches, then pages matched inside."""
+        pages, _ = await ntn.search(query, page_size=page_search.POPUP_LIMIT)
+        self.cache.upsert_pages(pages)
+        titles = page_search.title_matches(self.cache.recent_pages(limit=2000), query) + pages
+        inside = page_search.content_matches(self.cache.content_containing(query), query, limit=page_search.POPUP_LIMIT)
+        return page_search.best_matches(titles, inside)
+
+    async def _open_found(self, page: Page) -> None:
+        await self._go_to(page)
+        self._focus_preview()
 
     def action_link_back(self) -> None:
         if self._link_history:

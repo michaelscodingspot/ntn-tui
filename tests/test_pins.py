@@ -160,3 +160,22 @@ def test_linked_page_goes_below_the_pins_and_pins_with_its_edit_time(tmp_path, n
         assert app.cache.pinned_pages()[1].last_edited == "2026-10-01T00:00:00.000Z"
 
     run_app(tmp_path, check, pinned=[C])
+
+
+def test_ctrl_page_keys_step_through_pages_from_the_preview(tmp_path, notion):
+    async def check(app, pilot):
+        await pilot.press("w")  # focus the preview
+        preview = app.focused
+        await pilot.press("ctrl+pagedown")
+        await settle(app, pilot)
+        assert app.current.id == "b"
+        assert app.focused is preview  # the focus stays in the preview
+        await pilot.press("ctrl+pagedown", "ctrl+pagedown")  # stops at the last page
+        await settle(app, pilot)
+        assert app.current.id == "c"
+        await pilot.press("ctrl+pageup")
+        await settle(app, pilot)
+        assert app.current.id == "b"
+        assert app.focused is preview
+
+    run_app(tmp_path, check)

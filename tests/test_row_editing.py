@@ -13,7 +13,7 @@ from notion_tui.app import NotionTUI, PageList, PreviewScroll
 from notion_tui.cache import Cache
 from notion_tui.grid import RowGrid
 from notion_tui.links import Link
-from notion_tui.modals import CellPickScreen, CellTextScreen, EditChoiceScreen, LinkPickScreen, PromptEditScreen, RepoPickScreen
+from notion_tui.modals import CellPickScreen, CellTextScreen, EditChoiceScreen, LinkPickScreen, OrderScreen, PromptEditScreen, RepoPickScreen
 from notion_tui.ntn import NtnError, Page, View
 from notion_tui.options import Options
 
@@ -47,6 +47,7 @@ class FakeNotion:
         self.trashed = {}
         self.calls = []
         self.queries = 0
+        self.sorts_asked = []  # the sorts of every row query
         self.cursor = None  # set: the first batch of rows says there are more
         self.gate = None  # set: row queries wait for this event
         self.write_gate = None  # set: row updates wait for this event
@@ -78,6 +79,7 @@ class FakeNotion:
 
     async def query_rows(self, data_source_id, filter=None, sorts=None, start_cursor=None, page_size=100):
         self.queries += 1
+        self.sorts_asked.append(sorts)
         if self.fail_queries:
             raise NtnError("bad filter")
         if self.gate:
@@ -696,8 +698,8 @@ def order_of(app):
     return [(r["id"], r["properties"]["_ord"]["number"]) for r in app.db_rows.rows]
 
 
-@pytest.mark.parametrize("down, up", [("alt+j", "alt+k"), ("alt+down", "alt+up")])
-def test_alt_keys_move_a_row_and_the_cursor_stays_on_it(tmp_path, notion, down, up):
+@pytest.mark.parametrize("down, up", [("ctrl+j", "ctrl+k"), ("alt+down", "alt+up")])
+def test_move_keys_move_a_row_and_the_cursor_stays_on_it(tmp_path, notion, down, up):
     async def script(app, pilot, grid):
         await go(app, pilot, "right", down)
         assert list(grid.texts) == ["b", "a", "c"] and grid.current_row_id == "a"
@@ -710,9 +712,30 @@ def test_alt_keys_move_a_row_and_the_cursor_stays_on_it(tmp_path, notion, down, 
     drive_ordered(tmp_path, notion, script, [1, 2, 3])
 
 
+def test_alt_j_is_half_a_page_and_moves_no_row(tmp_path, notion):
+    async def script(app, pilot, grid):
+        await go(app, pilot, "right", "alt+j")
+        assert list(grid.texts) == ["a", "b", "c"] and notion.calls == []
+        assert grid.cursor_row == 2  # the last row: three rows are less than half a page
+        await go(app, pilot, "alt+k")
+        assert grid.cursor_row == 0
+
+    drive_ordered(tmp_path, notion, script, [1, 2, 3])
+
+
+def test_hebrew_layout_keys_act_as_the_english_keys_on_the_same_spot(tmp_path, notion):
+    async def script(app, pilot, grid):
+        await go(app, pilot, "right", "ח")  # j
+        assert grid.cursor_row == 1
+        await go(app, pilot, "ל")  # k
+        assert grid.cursor_row == 0
+
+    drive_ordered(tmp_path, notion, script, [1, 2, 3])
+
+
 def test_moving_up_from_the_top_row_does_nothing(tmp_path, notion):
     async def script(app, pilot, grid):
-        await go(app, pilot, "right", "alt+k")
+        await go(app, pilot, "right", "alt+up")
         assert list(grid.texts) == ["a", "b"] and notion.calls == []
 
     drive_ordered(tmp_path, notion, script, [1, 2])
@@ -720,7 +743,7 @@ def test_moving_up_from_the_top_row_does_nothing(tmp_path, notion):
 
 def test_moving_a_row_spreads_the_pair_between_the_rows_around_it(tmp_path, notion):
     async def script(app, pilot, grid):
-        await go(app, pilot, "right", "j", "alt+j")
+        await go(app, pilot, "right", "j", "alt+down")
         assert list(grid.texts) == ["a", "c", "b", "d"] and grid.current_row_id == "b"
         assert order_of(app) == [("a", 5), ("c", 10), ("b", 15), ("d", 20)]
         assert sorted(notion.calls) == [("b", {"_ord": {"number": 15}}), ("c", {"_ord": {"number": 10}})]
@@ -731,7 +754,7 @@ def test_moving_a_row_spreads_the_pair_between_the_rows_around_it(tmp_path, noti
 
 def test_moving_past_an_empty_order_numbers_both_rows(tmp_path, notion):
     async def script(app, pilot, grid):
-        await go(app, pilot, "right", "alt+j")
+        await go(app, pilot, "right", "alt+down")
         assert order_of(app) == [("b", 1), ("a", 2)] and grid.current_row_id == "a"
 
     drive_ordered(tmp_path, notion, script, [1, None])
@@ -739,7 +762,7 @@ def test_moving_past_an_empty_order_numbers_both_rows(tmp_path, notion):
 
 def test_moving_in_a_descending_order(tmp_path, notion):
     async def script(app, pilot, grid):
-        await go(app, pilot, "right", "alt+j")
+        await go(app, pilot, "right", "alt+down")
         assert order_of(app) == [("b", 5), ("a", 4)] and grid.current_row_id == "a"
 
     drive_ordered(tmp_path, notion, script, [5, 5], direction="descending")
@@ -747,7 +770,7 @@ def test_moving_in_a_descending_order(tmp_path, notion):
 
 def test_rows_not_sorted_by_order_stay_put(tmp_path, notion):
     async def script(app, pilot, grid):
-        await go(app, pilot, "right", "alt+j")
+        await go(app, pilot, "right", "alt+down")
         assert list(grid.texts) == ["a", "b"] and notion.calls == []
 
     drive_ordered(tmp_path, notion, script, [1, 2], direction=None)
@@ -756,7 +779,7 @@ def test_rows_not_sorted_by_order_stay_put(tmp_path, notion):
 def test_a_cell_save_landing_after_a_move_keeps_the_new_order(tmp_path, notion):
     async def script(app, pilot, grid):
         notion.write_gate = asyncio.Event()
-        await pilot.press("right", "ctrl+e", "2", "enter", "alt+j")  # the title save is still on its way
+        await pilot.press("right", "ctrl+e", "2", "enter", "alt+down")  # the title save is still on its way
         await pilot.pause()
         notion.write_gate.set()
         await settle(app, pilot)
@@ -769,7 +792,7 @@ def test_failed_move_brings_back_notions_order_and_drops_the_moves_after_it(tmp_
     async def script(app, pilot, grid):
         notion.fail = True
         notion.write_gate = asyncio.Event()
-        await pilot.press("right", "alt+j", "alt+j")
+        await pilot.press("right", "alt+down", "alt+down")
         await pilot.pause()
         notion.write_gate.set()
         await settle(app, pilot)
@@ -1291,3 +1314,43 @@ def test_a_body_written_here_marks_the_row_at_once(tmp_path, notion):
         assert gutter(grid, "a") == "≡"
 
     drive(tmp_path, script)
+
+
+def test_comma_n_renumbers_every_row_8_16_24(tmp_path, notion):
+    async def script(app, pilot, grid):
+        await go(app, pilot, "right", "comma")
+        await go(app, pilot, "n")
+        await settle(app, pilot)
+        assert sorted(notion.calls) == [("a", {"_ord": {"number": 8}}), ("b", {"_ord": {"number": 16}}), ("c", {"_ord": {"number": 24}})]
+        assert order_of(app) == [("a", 8), ("b", 16), ("c", 24)]
+
+    drive_ordered(tmp_path, notion, script, [1, 1.5, None])
+
+
+def test_renumbering_rows_not_sorted_by_order_writes_nothing(tmp_path, notion):
+    async def script(app, pilot, grid):
+        await go(app, pilot, "right", "comma")
+        await go(app, pilot, "n")
+        assert notion.calls == []
+
+    drive_ordered(tmp_path, notion, script, [1, 2], direction=None)
+
+
+def test_comma_sorts_the_rows_for_now_by_another_property_and_moves_are_refused(tmp_path, notion):
+    async def script(app, pilot, grid):
+        await go(app, pilot, "right", "comma")
+        assert isinstance(app.screen, OrderScreen)
+        await go(app, pilot, "down", "enter")  # Name, the first property after `_ord`
+        assert notion.sorts_asked[-1] == [{"property": "title", "direction": "ascending"}]
+        assert app.cache.db_state("ds")[2] is None  # not saved
+        await go(app, pilot, "comma")
+        await go(app, pilot, "enter")  # the same property again: flipped
+        assert notion.sorts_asked[-1] == [{"property": "title", "direction": "descending"}]
+        await go(app, pilot, "alt+down", "comma")
+        await go(app, pilot, "n")
+        assert notion.calls == []  # not sorted by `_ord`: no move, no renumbering
+        await go(app, pilot, "comma")
+        await go(app, pilot, "r")  # back to the view's sort
+        assert notion.sorts_asked[-1] == [{"property": "ord", "direction": "ascending"}]
+
+    drive_ordered(tmp_path, notion, script, [1, 2, 3])

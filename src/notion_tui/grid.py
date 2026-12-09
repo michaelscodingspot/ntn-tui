@@ -55,8 +55,13 @@ class RowGrid(DataTable):
         Binding("I", "app.row_insert(False)", "insert row above"),
         Binding("x", "app.row_trash", "delete row"),
         Binding("u", "app.row_restore", "undo delete"),
-        Binding("alt+k,alt+up", "app.row_move(-1)", "move row up", key_display="alt+↑"),
-        Binding("alt+j,alt+down", "app.row_move(1)", "move row down", key_display="alt+↓"),
+        # Move a row: alt+↑/↓ and ctrl+k/j, as in jira-board (and alt+↑/↓ as in nvim).
+        # alt+j/k is half a page here, as in nvim and aerc.
+        Binding("alt+up,ctrl+k", "app.row_move(-1)", "move row up", key_display="alt+↑"),
+        Binding("alt+down,ctrl+j", "app.row_move(1)", "move row down", key_display="alt+↓"),
+        Binding("comma", "app.row_order", "order…", key_display=","),
+        Binding("alt+j", "half_page(1)", "half page down", show=False),
+        Binding("alt+k", "half_page(-1)", "half page up", show=False),
         Binding("e", "app.row_edit", "edit…"),
         Binding("alt+e", "app.row_body", "row body"),
         Binding("E", "app.cell_in_editor", "cell in $EDITOR"),
@@ -180,6 +185,11 @@ class RowGrid(DataTable):
     def on_resize(self) -> None:
         if self.texts:
             self._refit()
+
+    def action_half_page(self, step: int) -> None:
+        """Move the cursor half a screen of rows down (1) or up (-1), as alt+j/k do in nvim and aerc."""
+        rows = max(1, self.scrollable_content_region.height // 2)
+        self.move_cursor(row=self.cursor_row + step * rows)
 
     def action_next_cell(self, step: int) -> None:
         """Tab / shift+tab: the next / previous cell, going on to the next / previous row at a row's end;

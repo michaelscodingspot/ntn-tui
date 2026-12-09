@@ -301,3 +301,11 @@ def move_row(rows: list[dict], index: int, step: int, descending: bool, name: st
         rows[i]["properties"][name]["number"] = value
     rows[index], rows[index + step] = rows[index + step], rows[index]
     return [(rows[i]["id"], value) for i, value in ((index + step, moves[index]), (index, moves[index + step]))]
+
+
+def renumber(rows: list[dict], name: str, descending: bool) -> list[tuple[str, int]]:
+    """New `_ord` values (column `name`) for every row, in the order shown: 8, 16, 24, … going down
+    the `_ord` order (from the bottom row up when it's descending), so the rows keep their order.
+    Returns only the (row ID, value) pairs that change."""
+    ordered = rows[::-1] if descending else rows
+    return [(row["id"], ORDER_GAP * (i + 1)) for i, row in enumerate(ordered) if _number(row, name) != ORDER_GAP * (i + 1)]

@@ -214,6 +214,7 @@ class DbRequest:
     view: View | None
     query_text: str
     sorts_override: list | None
+    temporary_sorts: list | None = None  # `,` in the grid: shown instead of the saved sort, never saved
     filter: dict | None = None
     sorts: list | None = None
     columns: list[str] | None = None

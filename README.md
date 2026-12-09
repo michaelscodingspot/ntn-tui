@@ -37,21 +37,24 @@ Focusing the browser window on `o` needs GNOME with the "Window Calls" extension
 | Key            | Action                                   |
 |----------------|------------------------------------------|
 | `j` / `k`      | move in list (scroll in preview)         |
+| `alt+j` / `alt+k` | half a page down / up, as in nvim and aerc |
 | `g` / `G`      | top / bottom (bottom loads more)         |
+| `ctrl+pgdn` / `ctrl+pgup` | next / previous page, from any pane |
 | `enter`        | list: open page in Notion; grid: below   |
 | `→`            | list: open page full screen (click too)  |
 | `esc`          | back to list / clear search              |
 | `tab`          | search → list → preview; grid: next cell |
 | `w`            | switch list ↔ preview (skips search)     |
 | `/`            | search titles and page text              |
+| `ctrl+/`       | go-to-page popup (also `ctrl+.` Hebrew)  |
 | `e`            | edit page in `$VISUAL` / `$EDITOR`; on a database, the Edit mode grid |
 | `n`            | new page: title and place, then `$EDITOR` |
 | `x`            | delete page or database: moves to trash (asks first) |
 | `p`            | pin / unpin page: pinned pages stay on top, marked 📌 |
-| `o`            | open page in Notion web app, focus tab   |
+| `O`            | open page in Notion web app, focus tab   |
 | `l`            | links and images in page: pick one       |
 | `backspace`    | back to the page a link came from        |
-| `r`            | refresh                                  |
+| `r` / `ctrl+r` | refresh                                  |
 | `[` / `]`      | database: previous / next view           |
 | `f`            | database: filter line (enter / esc)      |
 | `s`            | database: sort picker                    |
@@ -64,6 +67,9 @@ Focusing the browser window on `o` needs GNOME with the "Window Calls" extension
 | `alt+s`        | copy mode, in the `nui` window (below)   |
 | `?`            | help panel                               |
 | `q`            | quit                                     |
+
+On the Hebrew keyboard layout every key outside a text box acts as the English key on the
+same spot (`ח` = `j`, `ע` = `g`, `alt+ח` = `alt+j`), as in aerc and nvim.
 
 ## New page
 
@@ -122,7 +128,8 @@ Highlighting such a database in the list shows the grid while `j` / `k` stay on 
 | `i` / `I`           | new row right below / above the cursor's row (`_ord` below) |
 | `x`                 | delete the row, to Notion's trash, without asking   |
 | `u`                 | bring back the last deleted row (several in a row work) |
-| `alt+j` / `alt+k`, `alt+↓` / `alt+↑` | move the row down / up (databases with an `_ord` column, below) |
+| `alt+↓` / `alt+↑`, `ctrl+j` / `ctrl+k` | move the row down / up (databases with an `_ord` column, below) |
+| `alt+j` / `alt+k`   | half a page down / up                               |
 | `d`                 | details pane under the grid: the cursor row's page body (kept per database) |
 | `D`                 | open the row as a page in the preview; `backspace` comes back |
 | `ctrl+o`            | Claude Code session on the cell in herdr (below)    |
@@ -175,7 +182,7 @@ it empty. `i` on the last loaded row while more rows wait asks for `m` first: th
 A database with a select or status column named `_state` that has a `new` option starts every
 new row (`n`, `i`, `I`) at `new`.
 
-`alt+j` / `alt+k` reorder rows in a database with a number column named `_ord`, when the rows are
+`alt+↓` / `alt+↑` (or `ctrl+j` / `ctrl+k`) reorder rows in a database with a number column named `_ord`, when the rows are
 sorted by `_ord` first (ascending or descending). The row and its neighbour get `_ord` values spread
 evenly between the rows around them, whole numbers when they fit (5, 13, 14, 20 → 5, 10, 15, 20), so
 later inserts find room. At the first or last row shown, or next to an empty `_ord`, the two swap

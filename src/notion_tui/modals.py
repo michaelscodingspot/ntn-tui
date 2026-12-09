@@ -1,5 +1,5 @@
-"""Modal dialogs: trash confirmation, options, the grid's edit choice (cell or row body), new page, the database sort picker, the link picker,
-the repo picker and prompt editor of a Claude session, and the editors that open over a cell of the database grid."""
+"""Modal dialogs: trash confirmation, options, the grid's edit choice (cell or row body), new page, the database sort picker, the grid's order popup (`,`), the link picker,
+the ctrl+/ page search popup, the repo picker and prompt editor of a Claude session, and the editors that open over a cell of the database grid."""
 
 from __future__ import annotations
 
@@ -33,9 +33,10 @@ from . import narrow
 from .database import sort_level_name
 from .links import Link, notion_id
 from .new_page import Location, NewPage
-from .ntn import NtnError
+from .ntn import NtnError, Page
 from .options import DATABASE_ENTRIES, Options
 from .rows import check_option
+from .search import Snippet
 
 
 class ConfirmScreen(ModalScreen[bool]):
@@ -318,6 +319,70 @@ class PropertyPickScreen(ModalScreen[str | None]):
         self.dismiss(None)
 
 
+class OrderScreen(ModalScreen[str | list | None]):
+    """`,` in the grid: renumber `_ord` (`n`, returns "renumber"), or sort the rows for now by one property
+    (returns its sorts list; enter again on the property sorted by flips it), or go back to the saved sort
+    (`r`, returns "reset"). None when cancelled."""
+
+    AUTO_FOCUS = "PickList"
+    BINDINGS = [
+        Binding("n", "choose('renumber')", "renumber _ord"),
+        Binding("r", "choose('reset')", "saved sort"),
+        Binding("escape,q", "cancel", "cancel"),
+    ]
+    DEFAULT_CSS = """
+    OrderScreen { align: center middle; }
+    #order { width: 50; height: auto; max-height: 80%; padding: 1 2; border: round $accent; background: $surface; }
+    #order PickList { height: auto; max-height: 16; background: transparent; }
+    #order ListItem { padding: 0 1; }
+    #order .hint { color: $text-muted; margin-top: 1; }
+    """
+
+    def __init__(self, schema: list[dict], sorts: list | None, order_name: str | None, temporary: bool) -> None:
+        super().__init__()
+        self.first = (sorts or [None])[0] or {}
+        sortable = [p for p in schema if p["type"] not in _UNSORTABLE_TYPES]
+        self.properties = sorted(sortable, key=lambda p: p["name"] != order_name)  # `_ord` on top
+        self.order_name = order_name
+        self.temporary = temporary
+
+    def _label(self, prop: dict) -> Text:
+        text = Text.assemble(prop["name"].strip(), (f"  {prop['type']}", "dim"))
+        if self.first.get("property") == prop["id"]:
+            text.append("  ↓" if self.first.get("direction") == "descending" else "  ↑", style="bold")
+        return text
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="order"):
+            yield PickList(*(ListItem(Label(self._label(p))) for p in self.properties))
+            keys = ["enter sort by (again: flip)"]
+            if self.order_name:
+                keys.append(f"n renumber {self.order_name} 8, 16, 24, …")
+            if self.temporary:
+                keys.append("r back to the saved sort")
+            yield Label(" · ".join(keys) + "\nnot saved: gone after a restart · esc cancel", classes="hint")
+
+    def on_mount(self) -> None:
+        self.query_one("#order").border_title = "Order"
+        index = next((i for i, p in enumerate(self.properties) if p["id"] == self.first.get("property")), 0)
+        self.query_one(PickList).index = index
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        event.stop()
+        if not self.properties:
+            return
+        prop = self.properties[event.list_view.index or 0]
+        flip = self.first.get("property") == prop["id"] and self.first.get("direction") != "descending"
+        self.dismiss([{"property": prop["id"], "direction": "descending" if flip else "ascending"}])
+
+    def action_choose(self, what: str) -> None:
+        if (what == "renumber" and self.order_name) or (what == "reset" and self.temporary):
+            self.dismiss(what)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
 class SortScreen(ModalScreen[list | None]):
     """Edit a database's sort levels. Returns the new sorts list, or None when cancelled."""
 
@@ -453,6 +518,133 @@ class LinkPickScreen(ModalScreen[Link | None]):
     def on_list_view_selected(self, event: ListView.Selected) -> None:
         event.stop()
         self.dismiss(self.links[event.list_view.index or 0])
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+PAGE_SEARCH_DEBOUNCE = 0.4
+
+Match = tuple[Page, Snippet | None]  # a page the popup lists, and its content snippet when matched only inside
+
+
+class _MatchList(PickList):
+    """The popup's matches. Typing a letter here goes back to the search box, so on the Hebrew layout
+    only j/k (ח/ל) act as the English keys; see `hebrew_keys` in the app."""
+
+    hebrew_keys = {"j", "k"}
+
+
+class PageSearchScreen(ModalScreen[Page | None]):
+    """ctrl+/: find a page by title or text and go to it. Returns the chosen page.
+
+    Each key lists the cached title matches at once (`local`); once typing pauses, `find` adds Notion's
+    title matches and the pages matched inside. ↓ from the box moves into the list, where j/k also move;
+    ↑ on the top row or typing goes back to the box; enter opens the highlighted page.
+    """
+
+    AUTO_FOCUS = "#find"
+    BINDINGS = [Binding("escape", "cancel", "cancel")]
+    DEFAULT_CSS = """
+    PageSearchScreen { align: center middle; }
+    #pagesearch { width: 80%; max-width: 110; height: auto; max-height: 90%; padding: 1 2; border: round $accent; background: $surface; }
+    #pagesearch Input { margin-bottom: 1; }
+    #pagesearch _MatchList { height: auto; max-height: 20; background: transparent; }
+    #pagesearch ListItem { padding: 0 1; }
+    #pagesearch .empty, #pagesearch .hint { color: $text-muted; }
+    #pagesearch .hint { margin-top: 1; }
+    """
+
+    def __init__(self, local: Callable[[str], list[Match]], find: Callable[[str], Awaitable[list[Match]]]) -> None:
+        super().__init__()
+        self.local = local
+        self.find = find  # raises NtnError
+        self.matches: list[Match] = []
+        self._search_timer: Timer | None = None
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="pagesearch"):
+            yield Input(placeholder="page title or text…", id="find")
+            yield _MatchList()
+            yield Label("", classes="empty")
+            yield Label("↑/↓ or j/k move · enter open · esc cancel", classes="hint")
+
+    async def on_mount(self) -> None:
+        self.query_one("#pagesearch").border_title = "Go to page"
+        await self._show(self.local(""))
+
+    async def _show(self, matches: list[Match], empty: str = "") -> None:
+        self.matches = matches
+        pick = self.query_one(_MatchList)
+        await pick.clear()
+        await pick.extend(ListItem(Label(self._line(page, snip))) for page, snip in matches)
+        if matches:
+            pick.index = 0
+        empty_label = self.query_one(".empty", Label)
+        empty_label.update(empty or "No page matches.")
+        empty_label.display = not matches
+
+    @staticmethod
+    def _line(page: Page, snip: Snippet | None) -> Text:
+        line = Text(("▦ " if page.kind == "data_source" else "") + page.title, no_wrap=True, overflow="ellipsis")
+        if snip:
+            text, start, end = snip
+            tail = Text(f"  {text}", style="dim")
+            tail.stylize("bold underline", start + 2, end + 2)
+            line.append_text(tail)
+        return line
+
+    async def on_input_changed(self, event: Input.Changed) -> None:
+        event.stop()  # the app treats input changes as its page search
+        if self._search_timer:
+            self._search_timer.stop()
+        self.workers.cancel_group(self, "find")
+        query = event.value.strip()
+        await self._show(self.local(query), "searching…" if query else "")
+        if query:
+            self._search_timer = self.set_timer(PAGE_SEARCH_DEBOUNCE, lambda: self.search(query))
+
+    @work(exclusive=True, group="find")
+    async def search(self, query: str) -> None:
+        try:
+            matches, empty = await self.find(query), f"Nothing matches “{query}”."
+        except NtnError as err:
+            self.notify(str(err), title="ntn search failed", severity="error")
+            matches, empty = self.matches, "Search failed."
+        if self.query_one("#find", Input).value.strip() == query:  # else typed on meanwhile
+            await self._show(matches, empty)
+
+    def on_key(self, event: events.Key) -> None:
+        box, pick = self.query_one("#find", Input), self.query_one(_MatchList)
+        if box.has_focus and event.key == "down" and self.matches:
+            event.stop()
+            event.prevent_default()
+            pick.focus()
+            pick.index = min((pick.index or 0) + 1, len(self.matches) - 1)
+        elif pick.has_focus and event.key == "up" and not pick.index:
+            event.stop()
+            event.prevent_default()
+            box.focus()
+        elif pick.has_focus and event.key not in pick.hebrew_keys and (event.is_printable or event.key == "backspace"):
+            event.stop()
+            event.prevent_default()
+            box.focus()
+            if event.key == "backspace":
+                box.action_delete_left()
+            else:
+                box.insert_text_at_cursor(event.character or "")
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        event.stop()
+        self._open(self.query_one(_MatchList).index)
+
+    def on_list_view_selected(self, event: ListView.Selected) -> None:
+        event.stop()
+        self._open(event.list_view.index)
+
+    def _open(self, index: int | None) -> None:
+        if self.matches:
+            self.dismiss(self.matches[index or 0][0])
 
     def action_cancel(self) -> None:
         self.dismiss(None)

@@ -82,3 +82,22 @@ def with_content_matches(
     ids = {p.id for p in title_hits}
     inside = [(p, line) for p, line in content if p.id not in ids]
     return title_hits + [p for p, _ in inside], {p.id: line for p, line in inside}
+
+
+POPUP_LIMIT = 20  # most pages the ctrl+/ search popup lists
+
+
+def best_matches(
+    title_hits: list[Page],
+    content: list[tuple[Page, Snippet]] = (),
+    limit: int = POPUP_LIMIT,
+) -> list[tuple[Page, Snippet | None]]:
+    """The search popup's list: pages whose title matches, each once and in order, then pages matched
+    only inside with their snippets, `limit` in all."""
+    seen: set[str] = set()
+    found: list[tuple[Page, Snippet | None]] = []
+    for page, line in [*((p, None) for p in title_hits), *content]:
+        if page.id not in seen:
+            seen.add(page.id)
+            found.append((page, line))
+    return found[:limit]
