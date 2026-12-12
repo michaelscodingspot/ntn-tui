@@ -421,6 +421,22 @@ def row_page(row: dict) -> Page:
     return _page(row)
 
 
+def needs_login() -> bool:
+    """Whether ntn has no usable login: `ntn auth token` (local, no network) fails and points at `ntn login`."""
+    try:
+        done = subprocess.run([NTN, "auth", "token"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return False  # ntn missing or stuck: logging in would not help
+    return done.returncode != 0 and ("ntn login" in done.stderr or "auth token" in done.stderr)
+
+
+def login_if_needed() -> None:
+    """At startup, before the TUI takes the terminal: run `ntn login` once when ntn is not logged in."""
+    if needs_login():
+        print("Notion login needed: running `ntn login`…")
+        run_interactive("login")
+
+
 def run_interactive(*args: str) -> int:
     """Run ntn attached to the real terminal (it opens $EDITOR). Call while the TUI is suspended."""
     return subprocess.call([NTN, *args])

@@ -54,3 +54,33 @@ def test_highest_number_asks_for_the_top_non_empty_value(monkeypatch):
 def test_highest_number_when_every_row_is_empty(monkeypatch):
     fake_run(monkeypatch, {"v1/data_sources/ds/query": json.dumps({"results": [], "has_more": False})})
     assert asyncio.run(ntn.highest_number("ds", "_ord")) is None
+
+
+class _Done:
+    def __init__(self, returncode, stderr=""):
+        self.returncode, self.stderr = returncode, stderr
+
+
+def test_login_runs_once_when_no_token(monkeypatch):
+    monkeypatch.setattr(ntn.subprocess, "run", lambda *a, **k: _Done(4, "error: No auth token found.\n  hint: Run `ntn login` first"))
+    calls = []
+    monkeypatch.setattr(ntn, "run_interactive", lambda *args: calls.append(args) or 0)
+    ntn.login_if_needed()
+    assert calls == [("login",)]
+
+
+def test_no_login_when_token_present_or_other_failure(monkeypatch):
+    calls = []
+    monkeypatch.setattr(ntn, "run_interactive", lambda *args: calls.append(args) or 0)
+    for done in (_Done(0), _Done(1, "network unreachable")):
+        monkeypatch.setattr(ntn.subprocess, "run", lambda *a, done=done, **k: done)
+        ntn.login_if_needed()
+    assert calls == []
+
+
+def test_no_login_when_ntn_missing(monkeypatch):
+    def missing(*a, **k):
+        raise FileNotFoundError("ntn")
+
+    monkeypatch.setattr(ntn.subprocess, "run", missing)
+    assert ntn.needs_login() is False
